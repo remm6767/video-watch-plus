@@ -12,6 +12,8 @@
 
     pull   拉首页推荐 → 去重 → 按偏好加权排序 → 写进日记，返回今天的候选队列
     read   轻读：标题、简介、热评、弹幕热区（可选字幕）。不下载、不出图、不花视觉 token
+           **顺带把「链接 / 简单说明 / 推荐理由」写成卡片并回当天日记**——主人的规矩：
+           看的时候就要存，问「看看」时直接发，不用现编。
     deep   重量看的前置：判断这条该走「有官方字幕」还是「必须下视频」，并打印命令
 
 它**不认识视频**，也不该认识。脚本拿证据，agent 读证据——这是本仓库一贯的分工。
@@ -195,7 +197,9 @@ def check_login(cred: dict) -> tuple[bool, str]:
 
 
 def cookie_header(cred: dict) -> str:
-    return "; ".join(f"{k}={v}" for k, v in cred.items() if k in ("sessdata", "bili_jct", "buvid3"))
+    # Cookie 名大小写敏感：服务端只认 SESSDATA / bili_jct / buvid3，全小写会被当成未登录
+    names = {"sessdata": "SESSDATA", "bili_jct": "bili_jct", "buvid3": "buvid3"}
+    return "; ".join(f"{names[k]}={v}" for k, v in cred.items() if k in names and v)
 
 
 # --------------------------------------------------------------------------- #
@@ -275,8 +279,17 @@ def fmt_duration(sec) -> str:
 
 
 def short(s, n=80) -> str:
+    """截断并去掉未闭合的方括号——热评常以 [跪了][跪了] 结尾，按字数硬切会切出半个「[跪」，
+    看着像乱码。"""
     s = re.sub(r"\s+", " ", str(s or "")).strip()
-    return s if len(s) <= n else s[: n - 1] + "…"
+    if len(s) > n:
+        s = s[: n - 1] + "…"
+    return re.sub(r"\[[^\[\]]*$", "", s).rstrip()
+
+
+def _floor(s, n=None) -> str:
+    """只去空白不截断：链接、URL 之类的字段不许被中间截一刀。"""
+    return re.sub(r"\s+", " ", str(s or "")).strip()
 
 
 def norm_bvid(s) -> str:
@@ -537,14 +550,30 @@ def parse_danmaku_blob(blob: bytes) -> list[dict]:
     return out
 
 
-def fetch_danmaku(cred, aid, cid, delay) -> list[dict]:
-    url = (f"{API}/x/v2/dm/web/seg.so?type=1&oid={int(cid)}&pid={int(aid)}&segment_index=1")
+def fetch_danmaku(cred, aid, cid, delay, duration=0) -> list[dict]:
+    """拉整条视频的弹幕：按 6 分钟一段切 seg，一次只拉第 1 段等于只读了前 6 分钟。
+
+    （实测：4 分钟的「扎啤四驱兄弟」第 1 段只回收 579 条，热区被压在 3:50 之前；
+      长视频只读第 1 段会把后面所有高能点都漏掉。）
+    """
     try:
-        _status, blob = get(url, cred, delay=delay, binary=True)
-    except RuntimeError as exc:
-        eprint(f"[!] 弹幕读不到：{exc}")
-        return []
-    return parse_danmaku_blob(blob)
+        segs = max(1, min(10, int(int(duration or 0) // 360) + 1))
+    except (TypeError, ValueError):
+        segs = 1
+    rows: list[dict] = []
+    for idx in range(1, segs + 1):
+        url = (f"{API}/x/v2/dm/web/seg.so?type=1&oid={int(cid)}&pid={int(aid)}"
+               f"&segment_index={idx}")
+        try:
+            _status, blob = get(url, cred, delay=delay, binary=True)
+        except RuntimeError as exc:
+            eprint(f"[!] 弹幕第 {idx} 段读不到：{exc}")
+            break
+        got = parse_danmaku_blob(blob)
+        if not got:
+            break
+        rows.extend(got)
+    return rows
 
 def danmaku_hotspots(rows: list[dict], top: int = 5) -> list[tuple[int, int, list[str]]]:
     """按 DM_BUCKET_SEC 分桶计数，返回最热的几个桶 (起始秒, 条数, 样本)。"""
@@ -601,6 +630,101 @@ def fetch_subtitles(cred, aid, cid, delay) -> list[tuple[str, list[dict]]]:
     return out
 
 
+# --------------------------------------------------------------------------- #
+# 卡片：读的时候就落盘成「链接 + 简单说明 + 推荐理由」，主人一问直接发
+# --------------------------------------------------------------------------- #
+def _stat_int(view: dict, key: str) -> int:
+    try:
+        return int((view.get("stat") or {}).get(key) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _first_sentence(text: str, limit: int = 90) -> str:
+    """取简介第一句。先删链接再断句——简介开头常是「随时开局，随地开战！」这种短句，
+    断在句号上就能躲开后面整段官方话术；实在只有一句超长文案（广告词）才交给 short 截断。"""
+    text = re.sub(r"https?://\S+", "", text or "")
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return ""
+    parts = [p.strip() for p in re.split(r"[。！!？?\n]", text) if p.strip()]
+    if len(parts) >= 2:
+        return short(max(parts, key=len) if len(parts[0]) < 6 else parts[0], limit)
+    return short(parts[0] if parts else text, limit)
+
+
+def build_card(view: dict, replies: list[dict], dm_rows: list[dict]) -> dict:
+    """把一次轻读的结果写成一张卡：链接 / 数据 / 简单说明 / 推荐理由。
+
+    铁律（主人 2026-12-09 定）：
+      * 热评、弹幕是**观众反应，不是视频内容**，只能进「推荐理由」，绝不进「简单说明」；
+      * 「简单说明」只取简介和官方字幕，拿不到简介就老实写「简介为空」；
+      * 推荐理由里写的每个数字都来自接口，别手写。
+    """
+    st = view.get("stat") or {}
+    views, likes, dms = _stat_int(view, "view"), _stat_int(view, "like"), _stat_int(view, "danmaku")
+    desc = (view.get("desc") or "").strip()
+    if desc and desc != "-":
+        summary = short(_first_sentence(desc), 100)
+    else:
+        summary = "简介为空——UP 没写说明，只能看标题或下视频"
+
+    why = []
+    if views > 0:
+        ratio = likes / views * 100
+        why.append(f"赞播比 {ratio:.1f}%（{views / 10000:.1f} 万播 / {likes / 10000:.1f} 万赞）")
+    if dms:
+        why.append(f"弹幕 {dms} 条")
+    hot = danmaku_hotspots(dm_rows, top=1) if dm_rows else []
+    if hot:
+        b, n, samples = hot[0]
+        # 样本取最像人话的那条：弹幕里常混着「弹幕可以为UP主增加推流」这种复制体，别拿它当证据
+        pick = next((s for s in samples if "复制" not in s and len(s) >= 2), samples[0])
+        why.append(f"弹幕最密在 {fmt_duration(b)}（{n} 条，如「{short(pick, 14)}」）")
+    top = sorted(replies or [], key=lambda r: r.get("like", 0), reverse=True)[:1]
+    for r in top:
+        msg = short(((r.get("content") or {}).get("message")), 40)
+        if msg:
+            why.append(f"热评顶楼「{msg}」（{r.get('like', 0)} 赞，观众反应，不是视频内容）")
+            break
+    if not why:
+        why.append("没有数据支撑——别替它编理由")
+    return {
+        "url": f"https://www.bilibili.com/video/{view.get('bvid')}",
+        "summary": summary,
+        "reason_text": "；".join(why),
+        "up": ((view.get("owner") or {}).get("name") or ""),
+        "duration_text": fmt_duration(view.get("duration")),
+        "view": views,
+        "like": likes,
+        "danmaku": dms,
+        "read_at": dt.datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+def write_cards(journal: str, day: str, cards: dict[str, dict]) -> str:
+    """把卡片字段合并回当天日记（按 bvid 对齐，别另开一份），返回写盘路径。"""
+    path = os.path.join(journal_dir(journal), f"{day}.jsonl")
+    rows = read_jsonl(path)
+    if not rows:
+        eprint(f"[!] 当天的日记不存在：{path}，卡片没地方落")
+        return ""
+    for row in rows:
+        card = cards.get(norm_bvid(row.get("bvid")))
+        if card:
+            row.update(card)
+    with open(path, "w", encoding="utf-8") as fh:
+        for row in rows:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return path
+
+
+def emit_card(it: dict) -> None:
+    print(f"  链接：{it.get('url')}")
+    print(f"  简单说明：{it.get('summary')}")
+    print(f"  推荐理由：{it.get('reason_text')}")
+
+
 def pick_targets(args) -> list[str]:
     if args.bvid:
         return [norm_bvid(b) for b in args.bvid]
@@ -620,6 +744,7 @@ def cmd_read(args) -> int:
     if not targets:
         eprint("[!] 没有挑到任何视频：先跑 pull 写日记，或用 --bvid 指定")
         return 2
+    cards: dict[str, dict] = {}
     for bv in targets:
         print("=" * 72)
         try:
@@ -636,7 +761,7 @@ def cmd_read(args) -> int:
         print(f"  UP {view.get('owner', {}).get('name')}  {fmt_duration(view.get('duration'))}  "
               f"播 {st.get('view')}  赞 {st.get('like')}  弹幕 {st.get('danmaku')}")
         desc = (view.get("desc") or "").strip()
-        print(f"  简介：{short(desc, 300) if desc else '（空）'}")
+        print(f"  简介：{_floor(desc) if desc else '（空）'}")
 
         replies = fetch_replies(cred, aid, args.delay)
         if replies:
@@ -647,12 +772,13 @@ def cmd_read(args) -> int:
         else:
             print("  热评：（读不到或无评论）")
 
+        rows = []
         if cid and args.danmaku:
-            rows = fetch_danmaku(cred, aid, cid, args.delay)
+            rows = fetch_danmaku(cred, aid, cid, args.delay, view.get("duration"))
             if rows:
                 hot = danmaku_hotspots(rows)
-                print(f"  弹幕 {len(rows)} 条，最热的 {len(hot)} 个 {DM_BUCKET_SEC}s 区间"
-                      "（测的是「好笑/高能」，不是「重点」）：")
+                print(f"  弹幕 {len(rows)} 条（整条视频，按 6 分钟分段拉全），最热的 {len(hot)} 个 "
+                      f"{DM_BUCKET_SEC}s 区间（测的是「好笑/高能」，不是「重点」）：")
                 for start, n, samples in hot:
                     print(f"    {fmt_duration(start):>7}  {n:>4} 条  " + " / ".join(short(s, 16) for s in samples))
             else:
@@ -667,6 +793,16 @@ def cmd_read(args) -> int:
             else:
                 print("  字幕：没有（这条必须下视频才能深看；deep 会打印命令）"
                       "   ——若上面提示需要登录态，这句「没有」不成立")
+
+        card = build_card(view, replies, rows)
+        cards[bv] = card
+        print("  —— 卡片（主人一问直接发这三行）——")
+        emit_card(card)
+
+    if cards and args.journal:
+        where = write_cards(args.journal, dt.date.today().isoformat(), cards)
+        if where:
+            print(f"卡片已并回日记：{where}（{len(cards)} 条，链接/简单说明/推荐理由都存好了）")
     return 0
 
 
