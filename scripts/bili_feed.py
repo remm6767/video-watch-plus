@@ -400,14 +400,35 @@ def read_jsonl(path: str) -> list[dict]:
 
 
 def seen_bvids(jdir: str) -> set[str]:
-    """查重扫**所有**日记文件，不只是今天这份——昨天看过的也算看过。"""
+    """已经「发过链接+说明」的条目才算看过（主人 2026-12-09 定：只报队列＝没看）。
+    查所有日记文件，不只是今天这份——昨天发过的也算发过。"""
     seen = set()
     for path in glob.glob(os.path.join(jdir, "*.jsonl")):
         for row in read_jsonl(path):
             bv = norm_bvid(row.get("bvid"))
-            if bv:
+            if bv and row.get("watched"):
                 seen.add(bv)
     return seen
+
+
+def mark_watched(journal: str, bvids) -> int:
+    """把条目标成「已发链接+说明给主人看」：查所有日记文件，返回标了几条。"""
+    want = {norm_bvid(b) for b in bvids if norm_bvid(b)}
+    hit = 0
+    for path in glob.glob(os.path.join(journal_dir(journal), "*.jsonl")):
+        rows = read_jsonl(path)
+        changed = False
+        for row in rows:
+            if norm_bvid(row.get("bvid")) in want and not row.get("watched"):
+                row["watched"] = True
+                row["watched_at"] = dt.datetime.now().isoformat(timespec="seconds")
+                changed = True
+                hit += 1
+        if changed:
+            with open(path, "w", encoding="utf-8") as fh:
+                for row in rows:
+                    fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    return hit
 
 
 # --------------------------------------------------------------------------- #
@@ -788,6 +809,9 @@ def cmd_export(args) -> int:
         return 2
     text = render_block(cards, day if args.date_title else "")
     print(text)
+    if args.mark_watched:
+        n = mark_watched(args.journal, [r.get("bvid") for r in cards])
+        print(f"\n[已标看过] {n} 条打了 watched=true，下次 pull 不再推它们")
     if args.out:
         path = os.path.abspath(args.out)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -992,6 +1016,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--top", type=int, default=6, help="导出前几条（默认 6）")
     sp.add_argument("--out", default="", help="另存一份 .txt（UTF-8 带 BOM，手机好读）")
     sp.add_argument("--no-date-title", dest="date_title", action="store_false", help="不写「B 站推荐｜日期」那行")
+    sp.add_argument("--mark-watched", action="store_true",
+                    help="主人这一轮拿到了链接+说明 → 标成看过（watched=true），下次 pull 不推")
     sp.set_defaults(func=cmd_export, date_title=True)
     return p
 
