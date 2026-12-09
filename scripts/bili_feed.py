@@ -403,6 +403,15 @@ def seen_bvids(jdir: str) -> set[str]:
 def cmd_pull(args) -> int:
     cred = load_credentials()
     logged, login_note = check_login(cred)
+    if not logged and not getattr(args, "anon", False):
+        # 主人 2026-12-09 定死：「只能用我账号看推荐的视频」——宁可不出货，也不拿路人流冒充。
+        eprint("[X] 未登录：匿名推荐流是路人热门，不是主人的推荐，本脚本拒绝用它冒充。")
+        eprint(f"    实际原因：{login_note}")
+        eprint("    主人重新登录后把 Cookie 粘过来存进 ~/.bili-ai/credentials.json；")
+        eprint("    真要看路人流兜底，显式加 --anon（结果会标成匿名，不许当主人的推荐用）。")
+        return 2
+    if not logged:
+        eprint("[!] --anon：本次是匿名路人流，结论里必须写明「这不是主人的推荐」")
     topics = parse_topics(args.topic)
     items, before = fetch_feed(cred, args.pages, args.delay)
 
@@ -763,6 +772,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("pull", help="拉首页推荐 → 去重 → 加权重排序 → 写日记")
     common(sp, journal=False)
     sp.add_argument("--pages", type=int, default=3, help="拉几页（每页 20 条，默认 3）")
+    sp.add_argument("--anon", action="store_true", help="未登录时显式允许匿名路人流兜底（结果不许当主人的推荐）")
     sp.add_argument("--out", required=True, help="日记目录，写 <YYYY-MM-DD>.jsonl")
     sp.add_argument("--topic", default="", help='偏好关键词权重，如 "AI:3,猎奇:2,社会:2"')
     sp.add_argument("--skip", default="", help="直接剔除的关键词，逗号分隔")
