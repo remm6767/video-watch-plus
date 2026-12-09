@@ -759,8 +759,13 @@ def render_block(rows: list[dict], day: str = "") -> str:
             data += f"，{int(it.get('view') or 0) / 10000:.1f} 万播放 / {int(it.get('like') or 0) / 10000:.1f} 万赞"
         except (TypeError, ValueError):
             pass
+        title = it.get("title") or ""
+        # 主人 2026-12-09：标题太长抢戏，拍平空白后压到 40 字
+        title = re.sub(r"\s+", " ", title).strip()
+        if len(title) > 40:
+            title = title[:39] + "…"
         lines += [
-            f"{i}. {it.get('title') or ''}",
+            f"{i}. {title}",
             f"链接：{it.get('url') or ''}",
             f"UP（上传者）/ 时长 / 数据：{data}",
             f"简单说明：{it.get('summary') or ''}",
