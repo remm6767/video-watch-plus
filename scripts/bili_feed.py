@@ -28,7 +28,7 @@
 用法
 ----
     python bili_feed.py pull --pages 3 --out D:/日记/bili-feed --topic "AI:3,猎奇:2,社会:2"
-    python bili_feed.py read --journal D:/日记/bili-feed --top 3 --delay 1.5
+    python bili_feed.py read --journal D:/日记/bili-feed --top 6 --delay 1.5
     python bili_feed.py read --journal D:/日记/bili-feed --bvid BV1Up1vzVEgT --subs
     python bili_feed.py deep --bvid BV1dpkszQEqZ --out D:/自动化/work/bili/BV1dpkszQEqZ
 
@@ -700,12 +700,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--topic", default="", help='偏好关键词权重，如 "AI:3,猎奇:2,社会:2"')
     sp.add_argument("--skip", default="", help="直接剔除的关键词，逗号分隔")
     sp.add_argument("--include-seen", action="store_true", help="看过的也保留（默认剔除）")
-    sp.add_argument("--top", type=int, default=5, help="屏幕上列前几条（默认 5）")
+    sp.add_argument("--top", type=int, default=6, help="屏幕上列前几条（默认 6）")
     sp.set_defaults(func=cmd_pull)
 
     sp = sub.add_parser("read", help="轻读：标题、简介、热评、弹幕热区（可选字幕）")
     common(sp, bvid=True)
-    sp.add_argument("--top", type=int, default=3, help="从日记里挑分数最高的几条（默认 3）")
+    sp.add_argument("--top", type=int, default=6, help="从日记里挑分数最高的几条（默认 6，主人 2026-12-09 从 3 条提到 6 条）")
     sp.add_argument("--subs", action="store_true", help="顺便拉官方字幕")
     sp.add_argument("--no-danmaku", dest="danmaku", action="store_false", help="不拉弹幕")
     sp.set_defaults(func=cmd_read, danmaku=True)
