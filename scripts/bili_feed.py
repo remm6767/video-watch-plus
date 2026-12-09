@@ -84,23 +84,90 @@ def _force_utf8():
 # --------------------------------------------------------------------------- #
 # 凭据：只在内存里拼 Cookie，绝不打印
 # --------------------------------------------------------------------------- #
+def _cred_from_text(text: str) -> dict:
+    """从一段自由文本里抠 Cookie：认 `SESSDATA=...`、裸值、JSON 都行；没有就返回 {}。"""
+    text = (text or "").strip()
+    if not text:
+        return {}
+    d = {}
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        obj = None
+    if isinstance(obj, dict):
+        for key in CRED_KEYS:
+            for probe in (key, key.upper(), "bilibili_" + key):
+                if obj.get(probe):
+                    d[key] = str(obj[probe]).strip()
+                    break
+        return d
+    pats = {key: re.compile(rf"(?:^|;\s*){key}\s*[:=]\s*([^;\s]+)", re.IGNORECASE) for key in CRED_KEYS}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        for key, pat in pats.items():
+            m = pat.search(line)
+            if m:
+                d[key] = m.group(1)
+        if len(d) == len(CRED_KEYS):
+            break
+    if "sessdata" not in d:  # 裸值：一长串不带等号的就是 SESSDATA
+        m = re.match(r"^[A-Za-z0-9%*_,\-]{20,}$", text.splitlines()[0])
+        if m:
+            d["sessdata"] = m.group(0)
+    return d
+
+
 def load_credentials(path: str = CRED_PATH) -> dict:
-    """读 ~/.bili-ai/credentials.json，只取三个键；返回空 dict 表示未登录。"""
+    """读 ~/.bili-ai/credentials.json，只取三个键；返回空 dict 表示未登录。
+
+    另外两处兜底（主人 2026-12-09 定：登录态由主人粘贴进来，脚本只管读）：
+      1. 同目录的 credentials.txt（粘整段 Cookie 或只粘 SESSDATA 都认）
+      2. ai-repo\工具\bili_sessdata.txt（老位置，里面可能只是 SESSDATA 裸值）
+    """
+    raw = None
     try:
         with open(path, encoding="utf-8") as fh:
             raw = json.load(fh)
     except FileNotFoundError:
-        eprint(f"[!] 没有找到 {path}，按未登录运行（推荐流会退化成「路人推荐」）")
-        return {}
+        raw = None
     except (OSError, ValueError) as exc:
         eprint(f"[!] 凭据文件读不了（{exc}），按未登录运行")
-        return {}
+        raw = None
     cred = {}
-    for key in CRED_KEYS:
-        for probe in (key, key.upper(), "bilibili_" + key):
-            if raw.get(probe):
-                cred[key] = str(raw[probe]).strip()
+    if isinstance(raw, dict):
+        for key in CRED_KEYS:
+            for probe in (key, key.upper(), "bilibili_" + key):
+                if raw.get(probe):
+                    cred[key] = str(raw[probe]).strip()
+                    break
+    if not cred:
+        for alt in (os.path.join(os.path.dirname(path), "credentials.txt"),
+                    os.path.join(os.path.expanduser("~"), "..", "自动化", "ai-repo", "工具", "bili_sessdata.txt"),
+                    r"D:\自动化\ai-repo\工具\bili_sessdata.txt"):
+            try:
+                with open(alt, "rb") as fh:
+                    blob = fh.read()
+            except OSError:
+                continue
+            for enc in ("utf-8-sig", "utf-16", "gbk"):
+                try:
+                    cred = _cred_from_text(blob.decode(enc))
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if cred:
+                if "sessdata" not in cred:
+                    cred = {}
+                    continue
+                eprint(f"[i] 凭据来自 {alt}（" + " + ".join(sorted(cred)) + "）")
                 break
+    if not cred:
+        eprint(f"[!] 没有找到可用凭据（{path}），按未登录运行（推荐流会退化成「路人推荐」）")
+        eprint("    主人登录方法：浏览器登录 b 站，F12 → Application → Cookies → 复制 SESSDATA / bili_jct / buvid3")
+        eprint(f"    存进 {path}：{{\"sessdata\":\"...\",\"bili_jct\":\"...\",\"buvid3\":\"...\"}}")
+        return {}
     missing = [k for k in CRED_KEYS if k not in cred]
     if missing:
         eprint(f"[!] 凭据缺 {'/'.join(missing)}；缺 sessdata 会退化成未登录，缺 buvid3 推荐可能偏热门")
