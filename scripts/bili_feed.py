@@ -702,11 +702,13 @@ def build_card(view: dict, replies: list[dict], dm_rows: list[dict]) -> dict:
         # 样本取最像人话的那条：弹幕里常混着「弹幕可以为UP主增加推流」这种复制体，别拿它当证据
         pick = next((s for s in samples if "复制" not in s and len(s) >= 2), samples[0])
         why.append(f"弹幕最密在 {fmt_duration(b)}（{n} 条，如「{short(pick, 14)}」）")
+    hot_msg = ""
     top = sorted(replies or [], key=lambda r: r.get("like", 0), reverse=True)[:1]
     for r in top:
         msg = short(((r.get("content") or {}).get("message")), 40)
         if msg:
-            why.append(f"热评顶楼「{msg}」（{r.get('like', 0)} 赞，观众反应，不是视频内容）")
+            hot_msg = f"热评顶楼「{msg}」（{r.get('like', 0)} 赞，观众反应，不是视频内容）"
+            why.append(hot_msg)
             break
     if not why:
         why.append("没有数据支撑——别替它编理由")
@@ -714,6 +716,8 @@ def build_card(view: dict, replies: list[dict], dm_rows: list[dict]) -> dict:
         "url": f"https://www.bilibili.com/video/{view.get('bvid')}",
         "summary": summary,
         "reason_text": "；".join(why),
+        "raw_why": why,
+        "hot_comment": hot_msg,
         "up": ((view.get("owner") or {}).get("name") or ""),
         "duration_text": fmt_duration(view.get("duration")),
         "view": views,
@@ -746,9 +750,10 @@ def emit_card(it: dict) -> None:
 
 
 def render_block(rows: list[dict], day: str = "") -> str:
-    """整段可复制清单：直接微信/QQ 粘到手机，或存成 .txt 传到手机。
+    """整段可复制清单：主人 2026-12-09 定稿格式，整段塞进代码块点复制粘到手机。
 
-    只用最普通的文本：不带 Markdown 星号（手机里会原样显示），每条 5 行、条与条空一行。
+    固定 5 行一条、条与条空一行，照主人给的样子：
+    标题 / 链接 / UP·时长·数据 / 简单说明 / 推荐理由。
     """
     lines = []
     if day:
@@ -759,15 +764,10 @@ def render_block(rows: list[dict], day: str = "") -> str:
             data += f"，{int(it.get('view') or 0) / 10000:.1f} 万播放 / {int(it.get('like') or 0) / 10000:.1f} 万赞"
         except (TypeError, ValueError):
             pass
-        title = it.get("title") or ""
-        # 主人 2026-12-09：标题太长抢戏，拍平空白后压到 40 字
-        title = re.sub(r"\s+", " ", title).strip()
-        if len(title) > 40:
-            title = title[:39] + "…"
         lines += [
-            f"{i}. {title}",
+            f"{i}. {it.get('title') or ''}",
             f"链接：{it.get('url') or ''}",
-            f"UP（上传者）/ 时长 / 数据：{data}",
+            f"UP / 时长 / 数据：{data}",
             f"简单说明：{it.get('summary') or ''}",
             f"推荐理由：{it.get('reason_text') or ''}",
             "",
