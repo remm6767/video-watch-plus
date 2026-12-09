@@ -381,6 +381,13 @@ P2  [ 0.00 → 15.56]  no_speech=0.508  '字幕by索兰娅'
 **它会自己下载视频吗？**
 不会。你得先把视频文件弄到本地（`yt-dlp`、录屏、随便什么办法），再把这个文件交给它。
 
+> 唯一的例外是**速读层** `scripts/bili_feed.py`：遇到 B 站推荐流里的视频，它可以**不下载**就读
+> 标题、简介、热评、弹幕热区和官方字幕 —— 因为这几层全是文本接口，跟视频文件无关。
+> 只有需要逐帧看图时，才走「取流 → 落盘 → `probe/plan/grid`」那条路。
+> ⚠️ 需要一份有效的登录 Cookie：**判断登录态只能去问接口**（`nav` 接口回 `isLogin`），
+> 光看凭据文件是看不出来的 —— 实测出现过「文件里的过期时间还在未来、服务器却回 `-101 账号未登录`」。
+> 说明见 [`references/bilibili-feed.md`](references/bilibili-feed.md)。
+
 **看一条视频要花多少 token？**
 短的一条大约 **700**，长的封顶大约 **1400**（4 张图版）。具体数字 `plan` 会直接打印出来，
 不用你猜。**这个花费不随视频长度增长**，因为帧数上限是固定的。
@@ -533,11 +540,13 @@ scripts/
   audio_probe.py                声学侦察（新增）
   asr_hallucination_check.py    ASR 幻觉证伪（新增）
   build_testclip.py             生成带已知真值的验收素材（新增）
+  bili_feed.py                  B 站推荐流速读层：pull / read / deep（新增）
   setup-windows.ps1             Windows 一键环境（新增）
 references/
   windows-setup.md              Windows 依赖坑的完整解法
   verification.md               三路互校 playbook 与两类幻觉
   with-browser-skill.md         和 browser-skill 配合：分工表与实测坑（新增）
+  bilibili-feed.md              B 站速读层：哪些层零下载、偏好分怎么算（新增）
 verification/
   record-*.md                   带真值对照的实测记录
 vendor/                         上游 MIT 代码（vw.py 已打补丁 + vwtools.py + 上游 LICENSE）

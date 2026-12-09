@@ -205,9 +205,11 @@ manifest 声称取样于 3.2s / 3.7s
 | `scripts/asr_hallucination_check.py` | 幻觉证伪（开/关 VAD 对照 + 重复模板句检测） |
 | `scripts/build_testclip.py` | 生成**带已知基准真值**的验收素材 |
 | `scripts/setup-windows.ps1` | Windows 一键环境（含 7 个必需滤镜的逐项校验） |
+| `scripts/bili_feed.py` | **B 站推荐流速读层**：`pull`（首页推荐加权队列）/ `read`（标题·简介·热评·弹幕热区，零下载）/ `deep`（判定有无官方字幕，并打印落盘命令）。解决「哪条值得看、它在套路我什么」这类**不需要逐帧取证**的问题，见 `references/bilibili-feed.md` |
 | `patches/vw-windows-fixes.patch` | 上游 `vw.py` 的两处 Windows 缺陷修补（**环境相关**，详见 `references/windows-setup.md` 开头的自查说明） |
 | `references/verification.md` | 三路互校 playbook 与两类幻觉的完整记录 |
 | `references/with-browser-skill.md` | 与 browser-skill 配合：分工表、8 步工作流、启用前提与四个实测坑 |
+| `references/bilibili-feed.md` | B 站速读层：哪些层零下载、偏好分怎么算、登录态只能问接口、弹幕与热评不是内容 |
 | `verification/` | 带真值对照的实测记录 |
 
 详细用法与踩坑记录见 `references/`；上游工具的完整手册见 `vendor/` 内上游自带的 `SKILL.md` 说明（本文件已覆盖必要部分）。
