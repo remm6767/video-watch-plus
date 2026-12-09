@@ -720,9 +720,45 @@ def write_cards(journal: str, day: str, cards: dict[str, dict]) -> str:
 
 
 def emit_card(it: dict) -> None:
-    print(f"  链接：{it.get('url')}")
     print(f"  简单说明：{it.get('summary')}")
     print(f"  推荐理由：{it.get('reason_text')}")
+
+
+def render_block(rows: list[dict], day: str = "") -> str:
+    """整段可复制清单：直接微信/QQ 粘到手机，或存成 .txt 传到手机。
+
+    只用最普通的文本：不带 Markdown 星号（手机里会原样显示），每条 5 行、条与条空一行。
+    """
+    lines = []
+    if day:
+        lines += [f"B 站推荐｜{day}", ""]
+    for i, it in enumerate(rows, 1):
+        data = f"{it.get('up') or '?'}，{it.get('duration_text') or '?'}"
+        try:
+            data += f"，{int(it.get('view') or 0) / 10000:.1f} 万播放 / {int(it.get('like') or 0) / 10000:.1f} 万赞"
+        except (TypeError, ValueError):
+            pass
+        lines += [
+            f"{i}. {it.get('title') or ''}",
+            f"链接：{it.get('url') or ''}",
+            f"UP（上传者）/ 时长 / 数据：{data}",
+            f"简单说明：{it.get('summary') or ''}",
+            f"推荐理由：{it.get('reason_text') or ''}",
+            "",
+        ]
+    return "\n".join(lines).rstrip()
+
+
+def _load_journal_rows(journal: str) -> tuple[list[dict], str]:
+    """读当天日记；当天没有就用最近一天的。返回 (行, 来源日期 YYYY-MM-DD)。"""
+    jdir = os.path.abspath(journal)
+    today = os.path.join(jdir, f"{dt.date.today().isoformat()}.jsonl")
+    if os.path.exists(today):
+        return read_jsonl(today), dt.date.today().isoformat()
+    files = sorted(glob.glob(os.path.join(jdir, "*.jsonl")))
+    if not files:
+        return [], ""
+    return read_jsonl(files[-1]), os.path.basename(files[-1])[:10]
 
 
 def pick_targets(args) -> list[str]:
@@ -730,12 +766,35 @@ def pick_targets(args) -> list[str]:
         return [norm_bvid(b) for b in args.bvid]
     if not args.journal:
         raise SystemExit("要么给 --bvid，要么给 --journal 让它从日记里挑（--top N）")
-    jdir = os.path.abspath(args.journal)
-    today = os.path.join(jdir, f"{dt.date.today().isoformat()}.jsonl")
-    rows = read_jsonl(today) or read_jsonl((sorted(glob.glob(os.path.join(jdir, "*.jsonl")))[-1]
-                                            if glob.glob(os.path.join(jdir, "*.jsonl")) else ""))
+    rows, _day = _load_journal_rows(args.journal)
     rows.sort(key=lambda r: r.get("score", 0), reverse=True)
     return [norm_bvid(r["bvid"]) for r in rows[: args.top] if r.get("bvid")]
+
+
+def cmd_export(args) -> int:
+    """不发请求、不花 token：直接把当天日记里已经存好的卡片，排成整段可复制文本。"""
+    rows, day = _load_journal_rows(args.journal)
+    if not rows:
+        eprint(f"[!] 日记目录里没有可导出的卡片：{args.journal}")
+        return 2
+    cards = [r for r in rows if r.get("url") and r.get("summary") and r.get("reason_text")]
+    cards.sort(key=lambda r: r.get("score", 0), reverse=True)
+    if args.bvid:
+        want = [norm_bvid(b) for b in args.bvid]
+        cards = [r for r in cards if r.get("bvid") in want]
+    cards = cards[: args.top]
+    if not cards:
+        eprint("[!] 没有还没存档的卡片——先跑一次 read，它会把卡片写进日记")
+        return 2
+    text = render_block(cards, day if args.date_title else "")
+    print(text)
+    if args.out:
+        path = os.path.abspath(args.out)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8-sig", newline="\r\n") as fh:  # 带 BOM：手机/记事本打开不乱码
+            fh.write(text + "\n")
+        print(f"\n[已写文件] {path}（{len(cards)} 条，UTF-8 带 BOM，手机记事本直接看）")
+    return 0
 
 
 def cmd_read(args) -> int:
@@ -927,6 +986,13 @@ def build_parser() -> argparse.ArgumentParser:
     common(sp, journal=False, bvid=True)
     sp.add_argument("--out", help="输出目录（默认 ./<bvid>）")
     sp.set_defaults(func=cmd_deep)
+
+    sp = sub.add_parser("export", help="把日记里存好的卡片排成整段可复制文本（可写 .txt 带 BOM）")
+    common(sp, journal=True, bvid=True)
+    sp.add_argument("--top", type=int, default=6, help="导出前几条（默认 6）")
+    sp.add_argument("--out", default="", help="另存一份 .txt（UTF-8 带 BOM，手机好读）")
+    sp.add_argument("--no-date-title", dest="date_title", action="store_false", help="不写「B 站推荐｜日期」那行")
+    sp.set_defaults(func=cmd_export, date_title=True)
     return p
 
 
