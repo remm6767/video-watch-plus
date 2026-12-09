@@ -27,3 +27,7 @@ Thumbs.db
 # ASR 模型缓存（体积大，不入库）
 .cache/
 models/
+
+# 日记本机产物（只 lean.jsonl 入库）
+journal/*.jsonl
+journal/export/
