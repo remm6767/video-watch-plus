@@ -9,11 +9,14 @@
 简记档是唯一进仓库的东西：journal/lean.jsonl（跟 video-watch-plus 一起同步）。
 
 简记档一行：
-  {"date":"2026-12-09","bvid":"BV1xx","title":"...","up":"...","biz":"一句话套路",
-   "status":"推荐|seen|expired","note":"为什么推","seen_at":"2026-12-10"}  ← seen_at 仅 seen 行有
+  {"date":"2026-12-09","bvid":"BV1xx","url":"https://www.bilibili.com/video/BV1xx","title":"...",
+   "up":"...","desc":"简介摘要，看得懂讲了啥","biz":"一句话套路","status":"推荐|seen|expired",
+   "note":"为什么推","seen_at":"2026-12-10"}  ← seen_at 仅 seen 行有
+  url = 视频地址（恒等于 bvid 的官方链接），desc = 说明/简介摘要
+  （主人 2026-12-09 定：可以留视频地址和说明）
 
 用法：
-  python journal.py --journal D:/自动化/video-watch-plus/journal --mark BV1xx          标记看过
+  python journal.py --journal D:/自动化/video-watch-plus/journal --mark BV1xx [--desc "说明"]  标记看过
   python journal.py --journal ... --list-seen                                         列出简记档
   python journal.py --journal ... --days 5 [--apply] [--remind]                       巡查/清理
 """
@@ -74,6 +77,37 @@ def upsert_lean(jdir: str, row: dict) -> None:
     write_jsonl(lean_path(jdir), rows)
 
 
+def video_url(bvid: str) -> str:
+    return f"https://www.bilibili.com/video/{bvid}" if bvid else ""
+
+
+def desc_of(row: dict, n: int = 140) -> str:
+    """简介摘要：优先日记里的 desc，退回简介开头，压成一行。"""
+    s = (row.get("desc") or row.get("description") or row.get("intro") or "").strip()
+    s = " ".join(s.split())
+    if len(s) > n:
+        s = s[: n - 1] + "…"
+    return s
+
+
+def lean_row(row: dict, path: str, status: str, *, seen_at: str | None = None,
+             desc: str | None = None, note: str | None = None) -> dict:
+    """把全量日记一行压成简记档一行：地址 + 说明都留。"""
+    bvid = row.get("bvid")
+    return {
+        "date": row.get("date") or os.path.basename(path)[:10],
+        "bvid": bvid,
+        "url": video_url(bvid),
+        "title": row.get("title"),
+        "up": row.get("up"),
+        "desc": desc_of(row) if desc is None else desc,
+        "biz": row.get("reason") or "",
+        "status": status,
+        "note": (row.get("note") or "") if note is None else note,
+        "seen_at": seen_at,
+    }
+
+
 def journal_files(jdir: str) -> list[str]:
     """全量日记按日期命名 YYYY-MM-DD.jsonl，升序。"""
     return sorted(glob.glob(os.path.join(os.path.abspath(jdir), "20*.jsonl")))
@@ -98,19 +132,8 @@ def cmd_mark(args) -> int:
         print(f"没找到 {bvid}，先确认 bvid 拼写，或它早已被清理")
         return 1
     path, row = hit
-    upsert_lean(
-        args.journal,
-        {
-            "date": row.get("date") or os.path.basename(path)[:10],
-            "bvid": bvid,
-            "title": row.get("title"),
-            "up": row.get("up"),
-            "biz": row.get("reason") or "",
-            "status": "seen",
-            "note": row.get("note") or "",
-            "seen_at": dt.date.today().isoformat(),
-        },
-    )
+    desc = args.desc.strip() if getattr(args, "desc", None) else None
+    upsert_lean(args.journal, lean_row(row, path, "seen", seen_at=dt.date.today().isoformat(), desc=desc))
     # 看过的条目从全量日记里删
     rows = [r for r in read_jsonl(path) if r.get("bvid") != bvid]
     write_jsonl(path, rows)
@@ -124,7 +147,11 @@ def cmd_list_seen(args) -> int:
         print("简记档里还没有「看过」的记录")
         return 0
     for r in rows:
-        print(f"  {r.get('seen_at') or r.get('date')}  {r.get('bvid')}  {short(r.get('title'), 40)}  ｜ {short(r.get('biz'), 20)}")
+        bvid = r.get("bvid")
+        print(f"  {r.get('seen_at') or r.get('date')}  {bvid}  {short(r.get('title'), 30)}  ｜ {short(r.get('biz'), 20)}")
+        print(f"      地址：{r.get('url') or video_url(bvid)}")
+        if r.get("desc"):
+            print(f"      说明：{short(r.get('desc'), 60)}")
     return 0
 
 
@@ -141,12 +168,7 @@ def cmd_sweep(args) -> int:
             if not bvid or row.get("seen"):
                 # 看过的应该早被 mark 掉了；这里兜底不留
                 if bvid and bvid not in kept_lean_bvids:
-                    upsert_lean(args.journal, {
-                        "date": row.get("date") or os.path.basename(f)[:10],
-                        "bvid": bvid, "title": row.get("title"), "up": row.get("up"),
-                        "biz": row.get("reason") or "", "status": "seen",
-                        "note": row.get("note") or "", "seen_at": today.isoformat(),
-                    })
+                    upsert_lean(args.journal, lean_row(row, f, "seen", seen_at=today.isoformat()))
                 continue
             try:
                 age = (today - dt.date.fromisoformat(os.path.basename(f)[:10])).days
@@ -162,12 +184,7 @@ def cmd_sweep(args) -> int:
     for row, age in expired:
         print(f"  [该删 {age} 天] {row.get('bvid')}  {short(row.get('title'))}")
     for row, _age in expired:
-        upsert_lean(args.journal, {
-            "date": row.get("date") or today.isoformat(),
-            "bvid": row.get("bvid"), "title": row.get("title"), "up": row.get("up"),
-            "biz": row.get("reason") or "", "status": "expired",
-            "note": row.get("note") or "",
-        })
+        upsert_lean(args.journal, lean_row(row, "", "expired"))
     if args.remind and reminding:
         print("-- 还没看的（删前提醒）：")
         for row, age in reminding:
@@ -180,7 +197,8 @@ def cmd_sweep(args) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="日记生命周期：看过留简记、没看的到期提醒后清理")
     ap.add_argument("--journal", default="D:/自动化/video-watch-plus/journal", help="日记目录")
-    ap.add_argument("--mark", metavar="BVID", help="标记某条看过，转简记")
+    ap.add_argument("--mark", metavar="BVID", help="标记某条看过，转简记（带地址与说明）")
+    ap.add_argument("--desc", help="顺手补/覆盖这条的简介摘要（说明）")
     ap.add_argument("--list-seen", action="store_true", help="列出简记档里的「看过」条目")
     ap.add_argument("--days", type=int, default=5, help="没看过的条目保留天数（默认 5）")
     ap.add_argument("--apply", action="store_true", help="真删；不给只是巡查")
